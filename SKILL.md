@@ -1,6 +1,6 @@
 ---
 name: 12306-train-assistant
-description: 12306 查询与订票辅助技能，支持余票查询、经停站查询、中转换乘、候补查询与提交/取消、登录状态检查、密码登录与二维码登录、下单与支付链接获取；当用户提到火车票、高铁票、经停站、中转、候补或 12306 查票时触发。
+description: 12306 查询与订票辅助技能，支持余票查询、买短乘长兜底方案、经停站查询、中转换乘、候补查询与提交/取消、登录状态检查、密码登录与二维码登录、下单与支付链接获取；当用户提到火车票、高铁票、经停站、中转、候补、买短乘长兜底或 12306 查票时触发。
 icon: 🚄
 ---
 
@@ -11,6 +11,7 @@ icon: 🚄
 用本仓库的 `client.py` 完成 12306 相关查询与下单辅助，优先覆盖：
 
 - 余票查询：`left-ticket`
+- 买短乘长兜底方案：`short-ride-plan`
 - 中转换乘：`transfer-ticket`
 - 中转下单：`transfer-book`
 - 经停站：`route`（支持 `--train-code` 自动解析）
@@ -27,6 +28,8 @@ icon: 🚄
 - “查明天北京到上海余票”
 - “G1033 经停站”
 - “深圳到拉萨怎么中转”
+- “没有合适的票，帮我查买短乘长兜底方案”
+- “G1371 杭州东到湘潭北二等座买短乘长能买到哪”
 - “把第1个中转方案下单”
 - “候补排队状态怎么样”
 - “12306 登录状态”
@@ -37,9 +40,11 @@ icon: 🚄
 2. 解析相对日期（今天/明天/后天）为 `YYYY-MM-DD` 后再执行命令。
 3. 站名支持中文/拼音/三字码，直接传给命令即可。
 4. `route` 优先用 `--train-code`，减少用户提供 `train_no` 的负担。
-5. 失败时先给出可执行修复建议（缺参数、日期格式、站名不匹配、风控限制等）。
-6. `book`/`transfer-book` 成功后优先告知订单号，并提示下一步执行 `order-pay` 获取支付参数；若网页支付不可用，建议去 12306 App 的“待支付订单”继续支付。
-7. `qr-login-create` 会自动后台启动登录检查；扫码确认后统一用 `status` 判断是否已登录。
+5. 当没有合适直达票，或用户明确要求“买短乘长/兜底方案”时，用 `short-ride-plan`，按同一车次逐站查询“出发站 -> 经停站”的指定席别余票，给出可购最远终到站；该命令只查询方案，不自动下单。
+6. 输出买短乘长方案时，必须提示越站补票以 12306/车站/列车现场规则为准，用户需自行确认合规性和补票风险。
+7. 失败时先给出可执行修复建议（缺参数、日期格式、站名不匹配、风控限制等）。
+8. `book`/`transfer-book` 成功后优先告知订单号，并提示下一步执行 `order-pay` 获取支付参数；若网页支付不可用，建议去 12306 App 的“待支付订单”继续支付。
+9. `qr-login-create` 会自动后台启动登录检查；扫码确认后统一用 `status` 判断是否已登录。
 
 ## 常用示例
 
@@ -57,7 +62,14 @@ python3 client.py transfer-ticket --date 2026-03-23 --from 深圳 --to 拉萨 --
 python3 client.py transfer-ticket --date 2026-03-23 --from 深圳 --to 拉萨 --middle 西安 --json
 ```
 
-### 示例 2.1：中转下单
+### 示例 2.1：买短乘长兜底方案
+
+```bash
+python3 client.py short-ride-plan --date 2026-03-23 --from 杭州东 --to 湘潭北 --train-code G1371 --seat second_class
+python3 client.py short-ride-plan --date 2026-03-23 --from 杭州东 --to 湘潭北 --train-code G1371 --seat O --json
+```
+
+### 示例 2.2：中转下单
 
 ```bash
 # 先预检（不最终提交）
@@ -176,6 +188,21 @@ python3 client.py candidate-pay --reserve-no <候补单号>
 | `--channel` | 否 | `E` | 中转接口渠道参数 |
 | `--endpoint` | 否 | `queryG` | 中转接口类型，`queryG` 或 `queryZ` |
 | `--limit` | 否 | `20` | 文本输出时最多展示方案数 |
+
+### `short-ride-plan` 买短乘长兜底方案
+
+| 参数 | 必填 | 默认值 | 说明 |
+|---|---|---|---|
+| `--date` | 是 | 无 | 出发日期，`YYYY-MM-DD` |
+| `--from` | 是 | 无 | 出发站 |
+| `--to` | 是 | 无 | 最终目的地站 |
+| `--train-code` | 是 | 无 | 目标直达车次（如 `G1371`） |
+| `--seat` | 是 | 无 | 席别（如 `second_class` / `O` / `二等座`） |
+| `--purpose` | 否 | `ADULT` | 乘客类型 |
+| `--endpoint` | 否 | `queryG` | 余票接口类型，`queryG` 或 `queryZ` |
+| `--probe-delay` | 否 | `0.2` | 逐站查询间隔秒数 |
+
+说明：该命令会先查目标区间直达车次，再用同一车次经停站顺序逐站查询“出发站 -> 经停站”的指定席别余票，遇到无票后返回前一站作为可购最远终到站。
 
 ### `transfer-book` 提交中转订单
 
@@ -366,7 +393,15 @@ python3 client.py route --train-code C956 --date <日期> --from <出发站> --t
 python3 client.py transfer-ticket --date <日期> --from 深圳 --to 拉萨 --limit 10
 ```
 
-### 示例 C.1：中转下单
+### 示例 C.1：买短乘长兜底
+
+用户：“没有合适的票，帮我查 G1371 杭州东到湘潭北二等座买短乘长兜底方案”
+
+```bash
+python3 client.py short-ride-plan --date <日期> --from 杭州东 --to 湘潭北 --train-code G1371 --seat second_class
+```
+
+### 示例 C.2：中转下单
 
 用户：“把第1个中转方案给我下单，二等座，乘客张三”
 
@@ -392,3 +427,4 @@ python3 client.py candidate-orders --processed --start-date <起始日期> --end
 3. 订票链路依赖登录态与乘车人信息，建议先 `status`/`passengers`。
 4. 相对日期必须换算成绝对日期再执行命令。
 5. 支付阶段统一走 `order-pay`；脚本会尝试返回支付二维码/链接；也要主动提示用户去 12306 App 的“待支付订单”支付。
+6. 买短乘长兜底方案只负责查询可购短途区间，不自动下单；越站补票以 12306/车站/列车现场规则为准，执行前需用户自行确认风险。

@@ -122,6 +122,22 @@ CANDIDATE_SEAT_CONFIG: dict[str, dict[str, str]] = {
     "2": {"row_field": "soft_seat", "prefix": "RZ", "hb_seat_code": "2", "label": "软座"},
     "1": {"row_field": "hard_seat", "prefix": "YZ", "hb_seat_code": "1", "label": "硬座"},
 }
+SEAT_AVAILABILITY_CONFIG: dict[str, dict[str, str]] = {
+    "9": {"row_field": "business", "label": "商务座"},
+    "P": {"row_field": "special_class", "label": "特等座"},
+    "D": {"row_field": "premium_first_class", "label": "优选一等座"},
+    "M": {"row_field": "first_class", "label": "一等座"},
+    "O": {"row_field": "second_class", "label": "二等座"},
+    "S": {"row_field": "second_class_compartment", "label": "二等包座"},
+    "6": {"row_field": "deluxe_soft_sleeper", "label": "高级软卧"},
+    "4": {"row_field": "soft_sleeper", "label": "软卧"},
+    "F": {"row_field": "dynamic_sleeper", "label": "动卧"},
+    "3": {"row_field": "hard_sleeper", "label": "硬卧"},
+    "2": {"row_field": "soft_seat", "label": "软座"},
+    "1": {"row_field": "hard_seat", "label": "硬座"},
+    "W": {"row_field": "no_seat", "label": "无座"},
+    "H": {"row_field": "other", "label": "其他"},
+}
 
 FK = [0xA3B1BAC6, 0x56AA3350, 0x677D9197, 0xB27022DC]
 CK = [
@@ -2289,6 +2305,128 @@ class KyfwClient:
         return {"train_no": train_no, "train": train_row, "left_ticket": left_ticket}
 
     @staticmethod
+    def _is_ticket_available(value: Any) -> bool:
+        text = str(value or "").strip()
+        if not text or text in {"--", "无", "*", "候补"}:
+            return False
+        return text == "有" or text.isdigit()
+
+    def query_short_ride_plan(
+        self,
+        *,
+        train_date: str,
+        from_station: str,
+        to_station: str,
+        train_code: str,
+        seat: str,
+        purpose_codes: str = "ADULT",
+        endpoint: str = "queryG",
+        probe_delay: float = 0.2,
+    ) -> dict[str, Any]:
+        seat_code = self.resolve_seat_code(seat)
+        seat_cfg = SEAT_AVAILABILITY_CONFIG.get(seat_code)
+        if seat_cfg is None:
+            raise RuntimeError(f"席别 {seat}({seat_code}) 暂不支持买短乘长兜底查询。")
+
+        resolved = self.resolve_train_no_by_train_code(
+            train_date=train_date,
+            from_station=from_station,
+            to_station=to_station,
+            train_code=train_code,
+            endpoint=endpoint,
+            purpose_codes=purpose_codes,
+        )
+        train_row = resolved["train"]
+        route = self.query_route(
+            train_no=resolved["train_no"],
+            train_date=train_date,
+            from_station=from_station,
+            to_station=to_station,
+        )
+        route_rows = [row for row in route.get("rows", []) if row.get("is_enabled")]
+        station_names = [str(row.get("station_name") or "").strip() for row in route_rows]
+        station_names = [name for name in station_names if name]
+        if len(station_names) < 2:
+            raise RuntimeError(f"车次 {train_code} 未返回足够的经停站，无法生成兜底方案。")
+        if station_names[0] != from_station:
+            station_names[0] = from_station
+        if station_names[-1] != to_station:
+            station_names[-1] = to_station
+
+        probes: list[dict[str, Any]] = []
+        best_probe: dict[str, Any] | None = None
+        stop_reason = "到达目的地前未遇到无票站"
+        for station_name in station_names[1:]:
+            if probe_delay > 0 and probes:
+                time.sleep(probe_delay)
+            left_ticket = self.query_left_ticket(
+                train_date=train_date,
+                from_station=from_station,
+                to_station=station_name,
+                purpose_codes=purpose_codes,
+                endpoint=endpoint,
+            )
+            probe_row = self._find_train_row(left_ticket.get("rows", []), train_code)
+            seat_value = str(probe_row.get(seat_cfg["row_field"]) or "--").strip() or "--"
+            available = self._is_ticket_available(seat_value)
+            probe = {
+                "from_station": from_station,
+                "to_station": station_name,
+                "train_code": str(probe_row.get("train_code") or train_code),
+                "train_no": str(probe_row.get("train_no") or resolved["train_no"]),
+                "start_time": probe_row.get("start_time"),
+                "arrive_time": probe_row.get("arrive_time"),
+                "duration": probe_row.get("duration"),
+                "seat_value": seat_value,
+                "available": available,
+                "ticket_price_text": probe_row.get("ticket_price_text") or "",
+            }
+            probes.append(probe)
+            if available:
+                best_probe = probe
+                continue
+            stop_reason = f"{from_station} -> {station_name} 无票"
+            break
+
+        suggestion: dict[str, Any] | None = None
+        if best_probe:
+            suggestion = {
+                "train_code": train_code,
+                "seat_code": seat_code,
+                "seat_name": seat_cfg["label"],
+                "buy_from": from_station,
+                "buy_to": best_probe["to_station"],
+                "final_to": to_station,
+                "start_time": best_probe.get("start_time"),
+                "arrive_time": best_probe.get("arrive_time"),
+                "seat_value": best_probe.get("seat_value"),
+                "ticket_price_text": best_probe.get("ticket_price_text") or "",
+                "next_action": (
+                    f"可购买 {from_station} -> {best_probe['to_station']}，"
+                    f"上车后补票至 {to_station}。"
+                ),
+            }
+
+        return {
+            "query": {
+                "date": train_date,
+                "from_station": from_station,
+                "to_station": to_station,
+                "train_code": train_code,
+                "train_no": resolved["train_no"],
+                "seat_code": seat_code,
+                "seat_name": seat_cfg["label"],
+                "endpoint": endpoint,
+                "purpose_codes": purpose_codes,
+            },
+            "direct_train": train_row,
+            "stations": station_names,
+            "probes": probes,
+            "suggestion": suggestion,
+            "stop_reason": stop_reason,
+        }
+
+    @staticmethod
     def _extract_with_patterns(text: str, patterns: list[str], field: str) -> str:
         for pattern in patterns:
             matched = re.search(pattern, text, re.S)
@@ -3555,6 +3693,47 @@ def print_route(rows: list[dict[str, Any]], limit: int) -> None:
         print("* 表示当前查询区间内的站点")
 
 
+def print_short_ride_plan(result: dict[str, Any]) -> None:
+    query = result.get("query") if isinstance(result.get("query"), dict) else {}
+    stations = result.get("stations") if isinstance(result.get("stations"), list) else []
+    probes = result.get("probes") if isinstance(result.get("probes"), list) else []
+    suggestion = result.get("suggestion") if isinstance(result.get("suggestion"), dict) else None
+    print(
+        "查询条件: "
+        f"{query.get('date')} {query.get('train_code')} "
+        f"{query.get('from_station')} -> {query.get('to_station')} | "
+        f"席别={query.get('seat_name')}({query.get('seat_code')})"
+    )
+    if stations:
+        print("经停站:", " -> ".join(str(x) for x in stations))
+    print("逐站余票:")
+    for item in probes:
+        line = (
+            f"- {item.get('from_station')} -> {item.get('to_station')}: "
+            f"{item.get('seat_value') or '--'}"
+        )
+        if item.get("available"):
+            line += "（可购）"
+        else:
+            line += "（不可购）"
+        price_text = str(item.get("ticket_price_text") or "").strip()
+        if price_text:
+            line += f" | 票价: {price_text}"
+        print(line)
+    if suggestion:
+        print("兜底方案:")
+        print(
+            f"- 购买 {suggestion.get('buy_from')} -> {suggestion.get('buy_to')} "
+            f"{suggestion.get('seat_name')}，上车后补票至 {suggestion.get('final_to')}。"
+        )
+        if suggestion.get("ticket_price_text"):
+            print(f"- 短途票价: {suggestion.get('ticket_price_text')}")
+    else:
+        print("兜底方案: 未找到可购买短途区间。")
+    print("停止原因:", result.get("stop_reason") or "--")
+    print("提示: 越站补票以 12306/车站/列车现场规则为准，执行前请自行确认合规性和补票风险。")
+
+
 def _mask_middle(value: str, keep_head: int = 3, keep_tail: int = 2) -> str:
     text = (value or "").strip()
     if len(text) <= keep_head + keep_tail:
@@ -3916,6 +4095,16 @@ def build_parser() -> argparse.ArgumentParser:
     transfer_p.add_argument("--channel", default="E", help="渠道参数（默认E）")
     transfer_p.add_argument("--endpoint", default="queryG", choices=["queryG", "queryZ"], help="中转接口类型")
     transfer_p.add_argument("--limit", type=int, default=20, help="最多展示多少行")
+
+    short_ride_p = sub.add_parser("short-ride-plan", help="查询买短乘长兜底方案")
+    short_ride_p.add_argument("--date", required=True, help="出发日期 YYYY-MM-DD")
+    short_ride_p.add_argument("--from", dest="from_station", required=True, help="出发站（中文名/拼音/三字码）")
+    short_ride_p.add_argument("--to", dest="to_station", required=True, help="到达站（中文名/拼音/三字码）")
+    short_ride_p.add_argument("--train-code", required=True, help="车次，例如 G1234")
+    short_ride_p.add_argument("--seat", required=True, help="席别，例如 second_class / O / 二等座")
+    short_ride_p.add_argument("--purpose", default="ADULT", help="乘客类型，默认 ADULT")
+    short_ride_p.add_argument("--endpoint", default="queryG", choices=["queryG", "queryZ"], help="余票接口类型")
+    short_ride_p.add_argument("--probe-delay", type=float, default=0.2, help="逐站查询间隔秒数，默认0.2")
 
     transfer_book_p = sub.add_parser("transfer-book", help="提交中转订单（按中转方案下单）")
     transfer_book_p.add_argument("--date", required=True, help="出发日期 YYYY-MM-DD")
@@ -4543,6 +4732,23 @@ def main() -> int:
                     f"can_query={meta.get('can_query')}"
                 )
                 print_transfer_tickets(result["rows"], args.limit)
+            return 0
+
+        if args.command == "short-ride-plan":
+            result = client.query_short_ride_plan(
+                train_date=args.date,
+                from_station=args.from_station,
+                to_station=args.to_station,
+                train_code=args.train_code,
+                seat=args.seat,
+                purpose_codes=args.purpose,
+                endpoint=args.endpoint,
+                probe_delay=args.probe_delay,
+            )
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                print_short_ride_plan(result)
             return 0
 
         if args.command == "transfer-book":

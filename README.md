@@ -1,353 +1,302 @@
-# 12306 API Client
+# 12306 Train Assistant
 
-一个基于 Python 的 12306 命令行脚本，支持：
+<!-- README-I18N:START -->
 
-- 登录（含短信验证码流程）
-- 二维码登录（生成后自动后台检查，不阻塞）
-- 登录状态检查（已登录时返回用户关键信息）
-- 查询当前账号乘车人信息
-- 查询余票
-- 查询中转车票
-- 提交中转订单（按中转方案下单）
-- 查询经停站
-- 查询订单
-- 查询未完成订单（默认返回 1 条待支付）
-- 查询候补排队状态
-- 查询候补订单（进行中/已处理）
-- 提交候补订单（基于“无票可候补”规则）
-- 取消候补订单（按候补单号）
-- 候补支付参数获取（第三方支付链接/二维码）
-- 订票（提交订单并轮询订单号）
-- 支付信息获取（第三方支付链接/二维码）
+**中文** | [English](./README.en.md)
 
-脚本文件：`client.py`
+<!-- README-I18N:END -->
 
-## 环境要求
+一个用于 12306 火车票流程的 Python 命令行工具和 Agent Skill。
 
-- Python 3.9+
-- 依赖：`requests`
+它支持余票查询、经停站查询、中转换乘、候补订单、普通下单、支付参数获取，以及当全程直达无合适车票时生成“买短乘长”兜底方案。
 
-安装依赖：
+> [!IMPORTANT]
+> 本项目用于学习和个人自动化辅助。请遵守 12306 规则并谨慎使用。工具会访问登录、乘客、订单、候补、下单、支付参数等相关接口，使用前建议先阅读代码。
+
+## 目录
+
+- [安装](#安装)
+- [快速开始](#快速开始)
+- [功能列表](#功能列表)
+- [买短乘长兜底方案](#买短乘长兜底方案)
+- [常用命令](#常用命令)
+- [全局参数](#全局参数)
+- [下单流程](#下单流程)
+- [安全说明](#安全说明)
+- [参考和致谢](#参考和致谢)
+
+## 安装
+
+克隆仓库：
+
+```bash
+git clone https://github.com/tensor-x/12306-train-assistant.git
+cd 12306-train-assistant
+```
+
+安装运行依赖：
 
 ```bash
 pip install requests
 ```
 
-## 快速开始
+运行要求：
 
-先看帮助：
+| 项目 | 版本 |
+|---|---|
+| Python | 3.9+ |
+| 依赖包 | `requests` |
+
+主入口：
 
 ```bash
 python3 client.py -h
-python3 client.py book -h
-python3 client.py transfer-ticket -h
-python3 client.py transfer-book -h
-python3 client.py order-pay -h
-python3 client.py order-no-complete -h
-python3 client.py route -h
-python3 client.py candidate-orders -h
-python3 client.py candidate-submit -h
-python3 client.py candidate-pay -h
-python3 client.py qr-login-create -h
 ```
 
-## 常用命令
+## 快速开始
 
-说明：除 `login` 外，其他需要登录态的命令不再支持通过 `--username/--password` 自动补登录。若未登录，请先执行 `login` 或二维码登录更新 cookie。
-
-### 1) 登录
-
-先发短信验证码：
-
-```bash
-python3 client.py login --username <账号> --id-last4 <证件后4位> --send-sms
-```
-
-再带验证码登录：
-
-```bash
-python3 client.py login --username <账号> --id-last4 <证件后4位> --sms-code <6位验证码>
-```
-
-也可以直接传密码（不传则会交互输入，或读取 `KYFW_PASSWORD`）：
-
-```bash
-python3 client.py login --username <账号> --password <密码>
-```
-
-二维码登录（创建后自动后台检查，不阻塞）：
-
-```bash
-# 1) 生成二维码后立即退出
-python3 client.py qr-login-create --qr-image-file ./12306_qr_login.png
-```
-
-如果不传 `--qr-image-file`，脚本会自动生成随机文件名，优先写到系统 `tmp` 目录，失败时回退到 `client.py` 所在目录，并输出最终路径。创建后会自动后台启动登录检查进程，并输出 PID 与日志路径。
-
-可选参数：
-
-- `qr-login-create --state-file`（二维码状态文件，默认从 `--cookie-file` 推导）
-
-### 2) 查询登录状态
-
-```bash
-python3 client.py status
-```
-
-如果已登录，输出会包含：
-
-- `登录状态`
-- `user` 关键信息（如 `name`、`username`、`email`、`mobile`，按接口返回为准）
-
-JSON 输出：
-
-```bash
-python3 client.py status --json
-```
-
-### 3) 查询余票
+查询余票：
 
 ```bash
 python3 client.py left-ticket --date 2026-03-23 --from 宁波 --to 宜春
 ```
 
-可选参数：
-
-- `--endpoint queryG|queryZ`（默认 `queryG`）
-- `--purpose ADULT`（默认 `ADULT`）
-- `--limit`（控制展示行数）
-
-说明：
-
-- 单程余票默认展示票价，票价由返回的余票数据本地解析，不额外请求票价接口。
-
-### 4) 查询中转车票
-
-```bash
-python3 client.py transfer-ticket --date 2026-03-23 --from 南部 --to 成都东
-```
-
-可选参数：
-
-- `--middle`（指定换乘站，可不传）
-- `--result-index`（分页游标，默认 `0`）
-- `--can-query Y|N`（是否继续查询更多方案，默认 `Y`）
-- `--show-wz`（显示无座方案；默认不显示）
-- `--purpose`（乘客类型编码，默认 `00`）
-- `--channel`（默认 `E`）
-- `--endpoint queryG|queryZ`（默认 `queryG`）
-- `--limit`（控制展示行数）
-
-说明：
-
-- 中转结果默认展示两程坐席与票价，票价由每程返回的 `yp_info` 本地解析，不额外请求票价接口。
-
-JSON 输出：
-
-```bash
-python3 client.py transfer-ticket --date 2026-03-23 --from NBE --to ICW --json
-```
-
-### 5) 查询经停站
+按车次查询经停站：
 
 ```bash
 python3 client.py route --train-code C956 --date 2026-03-23 --from 南部 --to 南充北
 ```
 
-可选参数：
-
-- `--train-code`（车次号，如 `C956`；会自动解析 `train_no`）
-- `--train-no`（直接传列车内部 `train_no`）
-- `--endpoint queryG|queryZ`（`--train-code` 模式下用于解析，默认 `queryG`）
-- `--purpose`（`--train-code` 模式下用于解析，默认 `ADULT`）
-- `--limit`（最多展示多少站，默认 `200`）
-- `--json`（输出原始 JSON）
-
-参数说明：
-
-- `--train-no` 和 `--train-code` 二选一，至少传一个。
-- 传 `--train-code` 时，脚本会先走一次余票查询自动解析 `train_no`。
-
-### 6) 查询当前账号乘车人
+查询买短乘长兜底方案：
 
 ```bash
-python3 client.py passengers
-```
-
-可选参数：
-
-- `--limit`（最多展示多少个乘车人）
-- `--json`（输出原始 JSON）
-
-### 7) 查询订单
-
-```bash
-python3 client.py orders --where G
-```
-
-说明：
-
-- `--where G`：未出行/近期
-- `--where H`：历史订单
-- `--where H` 时，`--end-date` 必须早于今天（最大为昨天）；不传时默认按昨天处理
-- `--query-type 1`：按订票日期查询（默认）
-- `--query-type 2`：按乘车日期查询
-- `--train-name`：按订单号/车次/姓名筛选（对应接口参数 `sequeue_train_name`）
-
-若 cookie 未登录或失效，请先执行 `login`（或二维码登录）更新 cookie 后再查询。
-
-### 7.1) 查询 1 条未完成订单（默认待支付）
-
-```bash
-python3 client.py order-no-complete
-python3 client.py order-no-complete --json
-```
-
-可选参数：
-
-- `--any`（返回第一条未完成订单，不强制 `pay_flag=Y`）
-
-### 8) 候补相关（查询 / 提交 / 取消）
-
-候补排队状态：
-
-```bash
-python3 client.py candidate-queue
-```
-
-候补订单（默认查进行中）：
-
-```bash
-python3 client.py candidate-orders
-```
-
-查已处理候补订单：
-
-```bash
-python3 client.py candidate-orders --processed --start-date 2026-03-11 --end-date 2026-04-09
-```
-
-提交候补订单（建议在目标席别余票显示“无”时使用）：
-
-```bash
-python3 client.py candidate-submit \
+python3 client.py short-ride-plan \
   --date 2026-03-23 \
-  --from 宁波 \
-  --to 宜春 \
-  --train-code G1234 \
+  --from 杭州东 \
+  --to 湘潭北 \
+  --train-code G1371 \
   --seat second_class
 ```
 
-取消候补订单：
+检查登录状态：
 
 ```bash
-python3 client.py candidate-cancel --reserve-no <候补单号>
+python3 client.py status
 ```
 
-候补支付参数（优先从当前候补队列自动读取 `reserve_no`）：
+如果需要 JSON 输出，把 `--json` 放在子命令之前：
 
 ```bash
-python3 client.py candidate-pay
+python3 client.py --json status
+python3 client.py --json left-ticket --date 2026-03-23 --from 宁波 --to 宜春
 ```
 
-按候补单号获取支付参数：
+## 功能列表
 
-```bash
-python3 client.py candidate-pay --reserve-no <候补单号>
+| 功能 | 命令 | 是否需要登录 |
+|---|---|---|
+| 密码或短信登录 | `login` | 否 |
+| 二维码登录 | `qr-login-create` | 否 |
+| 登录状态检查 | `status` | 否 |
+| 余票查询 | `left-ticket` | 否 |
+| 买短乘长兜底方案 | `short-ride-plan` | 否 |
+| 中转换乘查询 | `transfer-ticket` | 否 |
+| 经停站查询 | `route` | 否 |
+| 乘客查询 | `passengers` | 是 |
+| 订单查询 | `orders` | 是 |
+| 未完成订单查询 | `order-no-complete` | 是 |
+| 候补队列查询 | `candidate-queue` | 是 |
+| 候补订单查询 | `candidate-orders` | 是 |
+| 候补提交、取消、支付 | `candidate-submit`、`candidate-cancel`、`candidate-pay` | 是 |
+| 普通车票下单 | `book` | 是 |
+| 中转车票下单 | `transfer-book` | 是 |
+| 支付参数查询 | `order-pay` | 是 |
+
+## 买短乘长兜底方案
+
+当直达列车全程没有合适车票时，可以尝试查询同一车次较短区间是否还有余票。这个功能只负责查询和给出方案，不会自动下单。
+
+命令会从出发站开始，沿同一车次的运行方向逐站查询：
+
+```text
+出发站 -> 第 1 个经停站
+出发站 -> 第 2 个经停站
+出发站 -> 第 3 个经停站
+...
 ```
 
-直接生成可浏览器打开的支付链接（GET）：
+当某一站开始无票时，该站的前一站就是当前可购买到的最远终到站。
+
+示例：
 
 ```bash
-python3 client.py candidate-pay --pay-channel alipay
+python3 client.py short-ride-plan \
+  --date 2026-03-23 \
+  --from 杭州东 \
+  --to 湘潭北 \
+  --train-code G1371 \
+  --seat second_class
 ```
 
-可选参数：
+处理逻辑：
 
-- `candidate-orders --processed`（查已处理记录，不加则查进行中）
-- `candidate-orders --page-no`（页码，默认 `0`）
-- `candidate-orders --start-date/--end-date`（日期区间）
-- `candidate-orders --limit`（文本输出最多展示条数）
-- `candidate-submit --seat`（候补席别；默认要求该席别余票为“无”）
-- `candidate-submit --passengers`（乘客姓名，多个逗号分隔；不传默认取首位乘车人）
-- `candidate-submit --force`（即使余票不是“无”也尝试提交）
-- `candidate-submit --max-wait-seconds`（候补排队轮询最长等待秒数，默认 `30`）
-- `candidate-submit --poll-interval`（候补排队轮询间隔秒数，默认 `1.0`）
-- `candidate-cancel --reserve-no`（候补单号）
-- `candidate-pay --reserve-no`（候补单号；不传则尝试从 `candidate-queue` 自动读取）
-- `candidate-pay --pay-channel`（`alipay`/`wechat`/`unionpay`，直接生成第三方 GET 支付链接）
+1. 查询出发站到目的地站的直达车次，并解析 12306 内部 `train_no`。
+2. 查询目标车次完整经停站。
+3. 从出发站开始逐站查询同一席别余票。
+4. 遇到无票区间后停止查询。
+5. 返回最后一个仍有票的短途终到站。
 
-说明：
+示例输出结构：
 
-- 候补命令需要登录态（可沿用已有 cookie）。
-- 若 cookie 失效，请先执行 `login`（或二维码登录）更新 cookie 后再重试。
-- `candidate-submit` 会继续执行候补确认与排队查询；若超时会返回“仍在排队中”，可继续用 `candidate-orders`/`candidate-queue` 查看。
-- `candidate-pay` 默认不返回支付网关/curl，仅返回第三方支付链接与二维码信息。
-- 使用 `candidate-pay --pay-channel alipay|wechat|unionpay` 可直接返回第三方支付链接。
-- `candidate-pay --pay-channel` 会额外本地生成支付二维码图片（不调用在线二维码服务，优先写入系统 `tmp` 目录，失败时回退到项目目录），便于用户扫码支付。
-- 本地生成二维码依赖 `qrcode` 或 `segno`（示例：`pip install qrcode[pil]`）。
+```text
+查询条件: 2026-03-23 G1371 杭州东 -> 湘潭北 | 席别=二等座(O)
+经停站: 杭州东 -> 义乌 -> 金华 -> 衢州 -> 上饶 -> ... -> 湘潭北
+逐站余票:
+- 杭州东 -> 义乌: 有（可购）
+- 杭州东 -> 金华: 有（可购）
+- 杭州东 -> 衢州: 有（可购）
+- 杭州东 -> 上饶: 无（不可购）
+兜底方案:
+- 购买 杭州东 -> 衢州 二等座，上车后补票至 湘潭北。
+```
 
-订单支付信息（不下单）：
+注意事项：
+
+- `short-ride-plan` 只查询方案，不会自动买票。
+- 越站乘车和上车补票必须遵守 12306、车站和列车工作人员的实际规则。
+- 使用该方案前，请自行确认合规性、可执行性和补票风险。
+
+## 常用命令
+
+### 登录
+
+发送短信验证码：
 
 ```bash
-python3 client.py order-pay
+python3 client.py login --username <account> --id-last4 <last-4-id-digits> --send-sms
+```
+
+使用短信验证码登录：
+
+```bash
+python3 client.py login --username <account> --id-last4 <last-4-id-digits> --sms-code <6-digit-code>
+```
+
+使用密码登录：
+
+```bash
+python3 client.py login --username <account> --password <password>
+```
+
+创建二维码登录图片：
+
+```bash
+python3 client.py qr-login-create
+```
+
+脚本会把二维码图片写入临时文件，并启动后台检查流程。使用 12306 App 扫码后，再检查状态：
+
+```bash
+python3 client.py status
+```
+
+### 余票查询
+
+```bash
+python3 client.py left-ticket --date 2026-03-23 --from 宁波 --to 宜春
+```
+
+常用参数：
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `--endpoint queryG|queryZ` | `queryG` | 12306 余票查询接口 |
+| `--purpose` | `ADULT` | 乘客类型 |
+| `--limit` | `20` | 文本输出最多展示条数 |
+
+### 中转换乘
+
+```bash
+python3 client.py transfer-ticket --date 2026-03-23 --from 南部 --to 成都东
+```
+
+常用参数：
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `--middle` | 空 | 指定偏好的中转站 |
+| `--result-index` | `0` | 分页游标 |
+| `--can-query Y|N` | `Y` | 是否继续查询更多方案 |
+| `--show-wz` | 关闭 | 是否展示无座方案 |
+| `--limit` | `20` | 文本输出最多展示条数 |
+
+### 经停站
+
+```bash
+python3 client.py route --train-code C956 --date 2026-03-23 --from 南部 --to 南充北
+```
+
+可以传入两类参数：
+
+- `--train-code`：车次号，例如 `C956` 或 `G1371`，脚本会自动解析内部 `train_no`。
+- `--train-no`：12306 内部车次编号。
+
+### 乘客和订单
+
+这些命令需要有效登录 Cookie：
+
+```bash
+python3 client.py passengers
+python3 client.py orders --where G
+python3 client.py order-no-complete
+```
+
+`orders --where G` 查询近期或未出行订单，`orders --where H` 查询历史订单。
+
+### 候补
+
+```bash
+python3 client.py candidate-queue
+python3 client.py candidate-orders
+python3 client.py candidate-submit --date 2026-03-23 --from 北京南 --to 上海虹桥 --train-code G101 --seat second_class
+python3 client.py candidate-cancel --reserve-no <reserve-no>
+python3 client.py candidate-pay --reserve-no <reserve-no>
+```
+
+### 下单
+
+先使用试运行检查参数：
+
+```bash
+python3 client.py book \
+  --date 2026-03-23 \
+  --from 北京南 \
+  --to 上海虹桥 \
+  --train-code G101 \
+  --seat second_class \
+  --passengers 张三 \
+  --dry-run
+```
+
+提交普通下单请求：
+
+```bash
+python3 client.py book \
+  --date 2026-03-23 \
+  --from 北京南 \
+  --to 上海虹桥 \
+  --train-code G101 \
+  --seat second_class \
+  --passengers 张三
+```
+
+下单成功后，可查询支付参数：
+
+```bash
 python3 client.py order-pay --pay-channel alipay
 ```
 
-说明：
-
-- `order-pay` 同时适用于普通订单和中转订单，链路为：`queryMyOrderNoComplete -> continuePayNoCompleteMyOrder -> payOrder/paycheckNew`。
-- 传 `--pay-channel` 后可解析渠道跳转链接并本地生成支付二维码。
-- `order-pay` 不返回支付网关/curl，仅返回第三方支付链接与二维码信息。
-
-### 9) 订票
-
-先建议用 `--dry-run` 做预检（不提交最终排队确认）：
-
-```bash
-python3 client.py book \
-  --date 2026-03-23 \
-  --from 宁波 \
-  --to 宜春 \
-  --train-code G1234 \
-  --seat second_class \
-  --passengers 张三 \
-  --dry-run
-```
-
-确认后正式提交：
-
-```bash
-python3 client.py book \
-  --date 2026-03-23 \
-  --from 宁波 \
-  --to 宜春 \
-  --train-code G1234 \
-  --seat second_class \
-  --passengers 张三
-```
-
-说明：
-
-- 当前链路可以稳定完成下单并拿到订单号。
-- 下单命令（`book`/`transfer-book`）仅负责提交订单，不再处理支付参数。
-- 下单成功后统一使用 `order-pay` 获取支付参数（可选 `--pay-channel` 生成渠道二维码）。
-
-多个乘客用逗号分隔：
-
-```bash
---passengers 张三,李四
-```
-
-常用席别写法：
-
-- 英文：`second_class`、`first_class`、`business`
-- 中文：`二等座`、`一等座`、`硬卧` 等
-- 代码：`O`、`M`、`9`、`3`、`4`、`1` 等
-
-### 10) 提交中转订单
-
-先建议用 `--dry-run` 做预检（不提交最终排队确认）：
+中转换乘下单：
 
 ```bash
 python3 client.py transfer-book \
@@ -359,53 +308,42 @@ python3 client.py transfer-book \
   --passengers 张三 \
   --dry-run
 ```
-
-确认后正式提交：
-
-```bash
-python3 client.py transfer-book \
-  --date 2026-03-23 \
-  --from 南部 \
-  --to 广安 \
-  --plan-index 1 \
-  --seat second_class \
-  --passengers 张三
-```
-
-说明：
-
-- `--plan-index` 对应 `transfer-ticket` 文本结果中的方案序号（从 1 开始）。
-- 中转下单链路基于 `lcQuery/lcConfirmPassenger`，按两程统一席别提交。
-- 当前实现会轮询 `queryOrderWaitTime(tourFlag=lc)` 直到拿到订单号或返回失败信息。
-- `--channel` 是中转查询渠道参数（默认 `E`），与支付渠道无关。
 
 ## 全局参数
 
-- `--base-url`：默认 `https://kyfw.12306.cn`
-- `--timeout`：请求超时（秒）
-- `--cookie-file`：cookie 持久化路径（默认 `client.py` 同目录下的 `cache/kyfw_12306_cookies.json`）
-- `--no-browser-headers`：关闭浏览器风格请求头仿真（默认开启）
-- `--json`：输出原始 JSON
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `--base-url` | `https://kyfw.12306.cn` | 12306 基础地址 |
+| `--timeout` | `15` | 请求超时时间，单位秒 |
+| `--cookie-file` | `cache/kyfw_12306_cookies.json` | Cookie 持久化文件 |
+| `--no-browser-headers` | 关闭 | 不发送浏览器风格请求头 |
+| `--json` | 关闭 | 输出原始 JSON |
 
-## 订票流程说明
+## 下单流程
 
-`book` 命令内部流程为：
+`book` 命令的大致流程：
 
-1. 查询余票并定位目标车次
-2. `submitOrderRequest`
-3. `initDc` 解析 token 和关键字段
-4. 拉取乘客列表并按姓名匹配
-5. `checkOrderInfo`
-6. `getQueueCount`
-7. `confirmSingleForQueue`
-8. 轮询 `queryOrderWaitTime` 获取订单号
-9. `resultOrderForDcQueue`
-10. 返回订单号（支付步骤需单独执行 `order-pay`）
+1. 查询余票并定位目标车次。
+2. 提交 `submitOrderRequest`。
+3. 打开 `initDc` 并解析必要 token 字段。
+4. 查询乘客信息并按姓名匹配。
+5. 执行 `checkOrderInfo`。
+6. 执行 `getQueueCount`。
+7. 提交 `confirmSingleForQueue`。
+8. 轮询 `queryOrderWaitTime`，直到返回订单号或排队失败。
+9. 执行 `resultOrderForDcQueue`。
+10. 返回订单号。支付环节通过 `order-pay` 单独处理。
 
-## 注意事项
+## 安全说明
 
-- 12306 风控较严格，可能出现 `error.html`、排队超时、或需要额外校验。
-- 部分账号可能触发滑块/图片验证码（脚本当前不自动处理该场景）。
-- 即使成功返回支付参数，网页侧也可能无法完成支付；请优先在 12306 App 的待支付订单中支付。
-- 车站字典（`station_to_code`）会本地缓存 3 天（`client.py` 同目录下的 `cache/kyfw_12306_station_index.json`），过期后自动刷新。
-- 本工具仅供学习与自动化辅助，请遵守 12306 平台规则并控制请求频率。
+- 不要把账号密码、Cookie、Token、身份证号等敏感信息提交到公开 issue、README 或提示词里。
+- 推荐优先使用二维码或短信登录。
+- Cookie 会保存在本地 `cache/` 目录，并被 Git 忽略。
+- 12306 可能返回 `error.html`、要求额外验证，或对频繁请求限流。
+- 支付链接不一定能在浏览器中完整完成，建议以 12306 App 的待支付页面为准。
+
+## 参考和致谢
+
+- 原作者仓库：https://github.com/myxtype/12306-train-assistant
+- 感谢原作者实现 12306 查询、登录、候补、下单和支付参数等核心能力。
+- 本 fork 增加了买短乘长兜底方案，并补充了适合 GitHub 开源展示的中英文 README。
